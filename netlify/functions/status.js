@@ -1,20 +1,29 @@
- let blobsStore = null;
+const { getStore } = require('@netlify/blobs');
+
 const memoryStore = globalThis.__ordersStore || (globalThis.__ordersStore = new Map());
 
-async function getStoreWithDiag() {
-  if (blobsStore) return { store: blobsStore, mode: 'blobs' };
+function openStore() {
   try {
-    const { getStore: getNetlifyStore } = await import('@netlify/blobs');
     const siteID = process.env.NETLIFY_SITE_ID || process.env.SITE_ID;
     const token = process.env.NETLIFY_BLOBS_TOKEN || process.env.NETLIFY_API_TOKEN;
-    blobsStore =
-      siteID && token
-        ? getNetlifyStore({ name: 'orders-store', siteID, token, consistency: 'strong' })
-        : getNetlifyStore({ name: 'orders-store', consistency: 'strong' });
-    return { store: blobsStore, mode: 'blobs' };
-  } catch (err) {
-    return { store: null, mode: 'memory', blobError: err?.message || String(err) };
+    if (siteID && token) {
+      return getStore({ name: 'orders-store', siteID, token, consistency: 'strong' });
+    }
+    return getStore({ name: 'orders-store', consistency: 'strong' });
+  } catch (_) {
+    return null;
   }
+}
+
+async function readOrder(id) {
+  const store = openStore();
+  if (store) {
+    try {
+      const data = await store.get(id, { type: 'json' });
+      if (data) return data;
+    } catch (_) {}
+  }
+  return memoryStore.get(id) || null;
 }
 
 const corsHeaders = {
@@ -26,7 +35,9 @@ const corsHeaders = {
 };
 
 exports.handler = async (event) => {
-  if (event.httpMethod === 'OPTIONS') return { statusCode: 204, headers: corsHeaders, body: '' };
+  if (event.httpMethod === 'OPTIONS') {
+    return { statusCode: 204, headers: corsHeaders, body: '' };
+  }
   if (event.httpMethod !== 'GET') {
     return { statusCode: 405, headers: corsHeaders, body: JSON.stringify({ error: 'Method not allowed' }) };
   }
@@ -34,21 +45,11 @@ exports.handler = async (event) => {
   const qs = event.queryStringParameters || {};
   const id = qs.id;
   const stage = qs.stage || 'form_submitted';
-  if (!id) return { statusCode: 400, headers: corsHeaders, body: JSON.stringify({ error: 'Missing id' }) };
-
-  const { store, mode, blobError } = await getStoreWithDiag();
-  let order = null;
-  let readError = null;
-
-  if (store) {
-    try {
-      order = await store.get(id, { type: 'json' });
-    } catch (err) {
-      readError = err?.message || String(err);
-    }
+  if (!id) {
+    return { statusCode: 400, headers: corsHeaders, body: JSON.stringify({ error: 'Missing id' }) };
   }
-  if (!order) order = memoryStore.get(id) || null;
 
+  const order = await readOrder(id);
   const stages = order?.stages || {
     form_submitted: 'pending',
     code1_submitted: 'pending',
@@ -67,8 +68,7 @@ exports.handler = async (event) => {
       status: order?.status || 'pending',
       stages,
       completed,
-      finalMessage: completed ? 'تم تأكيد الطلب بنجاح، المرجو التحدث معنا في الفيسبوك.' : null,
-      debug: { mode, foundOrder: Boolean(order), blobError, readError }
+      finalMessage: completed ? 'تم تأكيد الطلب بنجاح، المرجو التحدث معنا في الفيسبوك.' : null
     })
   };
 };
